@@ -313,7 +313,13 @@ function renderNew() {
     const btn = form.querySelector('[type=submit]');
     btn.disabled = true;
     try {
-      await store.createPromise(code, f.password, data);
+      try {
+        await store.createPromise(code, f.password, data);
+      } catch (err) {
+        // 지난번에 만들기는 됐는데 연결이 끊겨 다시 누른 경우: 같은 비밀번호로 열리면 이어서 진행
+        if (!err.message.includes('이미 있는 참여코드')) throw err;
+        await store.openPromise(code, f.password).catch(() => { throw err; });
+      }
       await store.joinPromise(code, f.password, data.host);
       store.sessions.set(code, { password: f.password, name: data.host, title: data.title, emoji: data.emoji });
       state.newForm = null;

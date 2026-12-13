@@ -3,13 +3,28 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 // config.js 가 비어 있으면 체험 모드: 이 브라우저(localStorage)에만 저장
 export const isShared = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
-let sb = null;
-async function client() {
-  if (!sb) {
-    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm');
-    sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false } });
-  }
-  return sb;
+// 서버 주소 후보: ① 이 사이트 주소의 /sb (Netlify가 Supabase로 대신 전달 → 학교·회사망에서 supabase.co가 막혀도 동작)
+//                ② Supabase 직접 주소. 앞의 주소가 연결 실패하면 다음 주소로 자동 재시도해요.
+const onNetlify = typeof location !== 'undefined' && /^https?:$/.test(location.protocol)
+  && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+const BASES = [...(onNetlify ? [location.origin + '/sb'] : []), SUPABASE_URL];
+let goodBase = 0; // 마지막으로 성공한 주소
+
+async function post(base, fn, args) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    return await fetch(`${base}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args),
+      signal: ctrl.signal,
+    });
+  } finally { clearTimeout(timer); }
 }
 
 const PREFIX = 'promise-cal:';
@@ -26,14 +41,33 @@ const MESSAGES = {
   WRONG_CODE_OR_PASSWORD: '참여코드나 비밀번호가 달라요',
   CODE_TAKEN: '이미 있는 참여코드예요. 다른 코드를 써주세요',
   INVALID_INPUT: '참여코드는 2자, 비밀번호는 4자 이상이어야 해요',
+  NETWORK: '서버에 연결하지 못했어요. 인터넷 연결을 확인하고 잠시 뒤 다시 눌러주세요',
 };
 const fail = (code) => { throw new Error(MESSAGES[code] || code); };
 
 async function rpc(fn, args) {
-  const db = await client();
-  const { data, error } = await db.rpc(fn, args);
-  if (error) fail(Object.keys(MESSAGES).find((k) => error.message.includes(k)) || error.message);
-  return data;
+  let res = null;
+  for (let i = 0; i < BASES.length && !res; i++) {
+    const idx = (goodBase + i) % BASES.length;
+    try {
+      const r = await post(BASES[idx], fn, args);
+      // 프록시가 없거나(404 페이지) 게이트웨이 오류(5xx, JSON 아님)면 다음 주소로
+      const isJson = (r.headers.get('content-type') || '').includes('json');
+      const proxyBroken = !isJson && (r.status === 404 || r.status >= 500);
+      if (proxyBroken && i < BASES.length - 1) continue;
+      res = r;
+      goodBase = idx;
+    } catch { /* 연결 실패 → 다음 주소 */ }
+  }
+  if (!res) fail('NETWORK');
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { /* JSON 아님 */ }
+  if (!res.ok) {
+    const msg = (body && body.message) || `서버 오류 (${res.status})`;
+    fail(Object.keys(MESSAGES).find((k) => msg.includes(k)) || msg);
+  }
+  return body;
 }
 
 // ---------- 체험 모드 저장소 ----------

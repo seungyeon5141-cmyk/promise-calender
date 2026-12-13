@@ -6,3 +6,10 @@
 # config.js 의 Supabase anon 키는 공개용 키라서 비밀값 검사에서 제외
 [build.environment]
   SECRETS_SCAN_OMIT_PATHS = "config.js"
+
+# Supabase 요청을 이 사이트 주소로 대신 전달 (학교·회사망에서 supabase.co 차단 대비)
+[[redirects]]
+  from = "/sb/*"
+  to = "https://ntutmzzfdtkjcvsslkiz.supabase.co/:splat"
+  status = 200
+  force = true
